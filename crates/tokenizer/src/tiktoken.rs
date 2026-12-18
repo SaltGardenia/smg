@@ -4983,27 +4983,73 @@ mod tests {
     }
 
     /// Wide messages past the linear-scan cap render identically through owned and borrowed
-    /// Tiktoken entries under keyed iteration.
+    /// Tiktoken entries under keyed iteration, with raw and prepared tools (reused and fresh).
     #[test]
     fn tiktoken_owned_wide_message_matches_borrowed() {
         let vocab = full_byte_tiktoken_model();
-        let tpl =
-            "{% for m in messages %}{% for k in m %}{{ k }}={{ m[k] }};{% endfor %}{% endfor %}";
+        let tpl = concat!(
+            "{% if tools %}{{ tools | tojson }}|{{ tools[0] | tojson }}|{% endif %}",
+            "{% for m in messages %}",
+            "{% if m.k63 is defined %}LAST={{ m.k63 }}|{% endif %}",
+            "{% for k in m %}{{ k }}={{ m[k] }};{% endfor %}{% endfor %}"
+        );
         let cfg = serde_json::json!({ "chat_template": tpl }).to_string();
         let dir = write_tiktoken_dir(&vocab, &cfg, None);
         let tok = TiktokenTokenizer::from_dir(dir.path()).unwrap();
         let map: serde_json::Map<String, serde_json::Value> = (0..64)
             .map(|i| (format!("k{i}"), serde_json::Value::from(i)))
             .collect();
-        let messages = vec![serde_json::Value::Object(map)];
-        let borrowed = tok
-            .apply_chat_template_with_encoding(&messages, ChatTemplateParams::default(), None)
+        let wide_messages = vec![serde_json::Value::Object(map)];
+        let narrow_messages = vec![serde_json::json!({ "role": "user", "content": "hi" })];
+        let raw_tools = vec![serde_json::json!({
+            "type": "function",
+            "function": { "name": "lookup", "parameters": { "type": "object" } }
+        })];
+        let reused = PreparedTools::new(raw_tools.clone());
+        let plain_msg: String = (0..64).map(|i| format!("k{i}={i};")).collect();
+        // Prime `reused` on a 2-field message before exercising the 64-field Hashed road.
+        let _ = tok
+            .apply_chat_template_with_encoding_owned(
+                narrow_messages,
+                ChatTemplateParams {
+                    tools: Some(reused.tools()),
+                    prepared_tools: Some(&reused),
+                    ..ChatTemplateParams::default()
+                },
+                None,
+            )
             .unwrap();
-        let owned = tok
-            .apply_chat_template_with_encoding_owned(messages, ChatTemplateParams::default(), None)
-            .unwrap();
-        assert_eq!(owned.text, borrowed.text);
-        assert!(owned.text.starts_with("k0=0;k1=1;") && owned.text.ends_with("k63=63;"));
+        assert_eq!(reused.kept_tojson_texts(), vec![1]);
+        for with_tools in [false, true] {
+            let fresh = PreparedTools::new(raw_tools.clone());
+            let raw_params = ChatTemplateParams {
+                tools: with_tools.then_some(raw_tools.as_slice()),
+                ..ChatTemplateParams::default()
+            };
+            let reused_params = ChatTemplateParams {
+                tools: with_tools.then_some(reused.tools()),
+                prepared_tools: with_tools.then_some(&reused),
+                ..ChatTemplateParams::default()
+            };
+            let fresh_params = ChatTemplateParams {
+                tools: with_tools.then_some(fresh.tools()),
+                prepared_tools: with_tools.then_some(&fresh),
+                ..ChatTemplateParams::default()
+            };
+            let borrowed = tok
+                .apply_chat_template_with_encoding(&wide_messages, raw_params, None)
+                .unwrap();
+            let owned_reused = tok
+                .apply_chat_template_with_encoding_owned(wide_messages.clone(), reused_params, None)
+                .unwrap();
+            let owned_fresh = tok
+                .apply_chat_template_with_encoding_owned(wide_messages.clone(), fresh_params, None)
+                .unwrap();
+            assert_eq!(owned_reused.text, borrowed.text);
+            assert_eq!(owned_fresh.text, borrowed.text);
+            assert!(owned_reused.text.ends_with(&format!("LAST=63|{plain_msg}")));
+        }
+        assert_eq!(reused.kept_tojson_texts(), vec![1]);
     }
 
     /// A tekken-loaded tokenizer with Kimi K2.5 architecture marks its template, keeps marking

@@ -619,3 +619,227 @@ fn owned_message_wide_fields_fall_back_to_hashed_map() {
     assert_eq!(owned_hashed, borrowed);
     assert!(owned_hashed.starts_with("f0=0;f1=1;") && owned_hashed.ends_with("f63=63;"));
 }
+
+/// Prepared tools (under and over map/cache caps, reused and fresh) render identically with
+/// owned (`Lazy`/`Hashed`) and borrowed messages across inline, linear, and wide field counts.
+#[test]
+fn prepared_tools_and_wide_owned_messages_match_across_thresholds() {
+    let make_msg = |n_fields: usize| -> serde_json::Value {
+        let mut map = serde_json::Map::with_capacity(n_fields);
+        map.insert("role".to_string(), serde_json::json!("user"));
+        map.insert(
+            "content".to_string(),
+            serde_json::json!(format!("w{n_fields}")),
+        );
+        for i in 2..n_fields {
+            map.insert(
+                format!("f{i:02}"),
+                serde_json::json!(format!("v{n_fields}_{i}")),
+            );
+        }
+        serde_json::Value::Object(map)
+    };
+    let make_tools = |over_cap: bool| -> Vec<serde_json::Value> {
+        let n_props = if over_cap { LINEAR_MAP_MAX + 1 } else { 4 };
+        let desc = if over_cap {
+            "x".repeat(400)
+        } else {
+            "ok".to_string()
+        };
+        let mut props = serde_json::Map::with_capacity(n_props);
+        for i in 0..n_props {
+            props.insert(
+                format!("p{i:02}"),
+                serde_json::json!({ "type": "string", "description": format!("{desc}_{i}") }),
+            );
+        }
+        vec![serde_json::json!({
+            "type": "function",
+            "function": {
+                "name": if over_cap { "wide_fn" } else { "small_fn" },
+                "parameters": { "type": "object", "properties": serde_json::Value::Object(props) }
+            }
+        })]
+    };
+
+    let tpl_under = concat!(
+        "{{ tools | tojson }}|{{ tools[0] | tojson }}|",
+        "{{ tools[0].function.parameters.properties.keys() | list | join(',') }}|",
+        "{{ tools[0].function.parameters.properties.get('p00').type }}|",
+        "{% for m in messages %}",
+        "LAST={{ m[last_key] }}|",
+        "{% for k in m %}{{ k }}={{ m[k] }};{% endfor %}",
+        "{% endfor %}"
+    );
+    let tpl_over = concat!(
+        "{{ tools | tojson }}|{{ tools | tojson(indent=1) }}|",
+        "{{ tools | tojson(indent=2) }}|{{ tools | tojson(indent=3) }}|",
+        "{{ tools | tojson(indent=4) }}|",
+        "{{ tools[0] | tojson }}|{{ tools[0] | tojson(indent=1) }}|",
+        "{{ tools[0] | tojson(indent=2) }}|{{ tools[0] | tojson(indent=3) }}|",
+        "{{ tools[0] | tojson(indent=4) }}|",
+        "{{ tools[0].function.parameters.properties.keys() | list | join(',') }}|",
+        "{{ tools[0].function.parameters.properties.get('p24').type }}|",
+        "{% for m in messages %}",
+        "LAST={{ m[last_key] }}|",
+        "{% for k in m %}{{ k }}={{ m[k] }};{% endfor %}",
+        "{% endfor %}"
+    );
+
+    let widths = [
+        OWNED_MESSAGE_INLINE_MAX,
+        OWNED_MESSAGE_INLINE_MAX + 1,
+        OWNED_MAP_LINEAR_MAX,
+        OWNED_MAP_LINEAR_MAX + 1,
+        40,
+    ];
+    let py_json = |v: &serde_json::Value, indent: Option<&[u8]>| -> String {
+        serialize_with_python_json(
+            v,
+            indent,
+            JsonSeparators {
+                item: Cow::Borrowed(if indent.is_some() {
+                    b",".as_slice()
+                } else {
+                    b", ".as_slice()
+                }),
+                key: Cow::Borrowed(b": ".as_slice()),
+            },
+            true,
+        )
+        .unwrap()
+    };
+
+    for (over_cap, tpl) in [(false, tpl_under), (true, tpl_over)] {
+        let state = ChatTemplateState::new(Some(tpl.to_owned())).unwrap();
+        let raw_tools = make_tools(over_cap);
+        let reused = PreparedTools::new(raw_tools.clone());
+        assert_eq!(reused.kept_tojson_texts(), vec![0]);
+
+        let tools_val = serde_json::Value::Array(raw_tools.clone());
+        let props_keys = raw_tools[0]["function"]["parameters"]["properties"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(",");
+        let tools_prefix = if over_cap {
+            format!(
+                "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|string|",
+                py_json(&tools_val, None),
+                py_json(&tools_val, Some(b" ")),
+                py_json(&tools_val, Some(b"  ")),
+                py_json(&tools_val, Some(b"   ")),
+                py_json(&tools_val, Some(b"    ")),
+                py_json(&raw_tools[0], None),
+                py_json(&raw_tools[0], Some(b" ")),
+                py_json(&raw_tools[0], Some(b"  ")),
+                py_json(&raw_tools[0], Some(b"   ")),
+                py_json(&raw_tools[0], Some(b"    ")),
+                props_keys,
+            )
+        } else {
+            format!(
+                "{}|{}|{}|string|",
+                py_json(&tools_val, None),
+                py_json(&raw_tools[0], None),
+                props_keys,
+            )
+        };
+
+        for width in widths {
+            let msg = make_msg(width);
+            let obj = msg.as_object().unwrap();
+            let last_key = obj.keys().next_back().unwrap().clone();
+            let last_val = obj[&last_key].as_str().unwrap();
+            let mut plain = format!("{tools_prefix}LAST={last_val}|");
+            for (k, v) in obj {
+                plain.push_str(&format!("{k}={};", v.as_str().unwrap()));
+            }
+            let messages = vec![msg];
+            let mut kw = HashMap::new();
+            kw.insert("last_key".to_string(), serde_json::json!(last_key));
+
+            let fresh = PreparedTools::new(raw_tools.clone());
+            let raw_params = || ChatTemplateParams {
+                tools: Some(&raw_tools),
+                template_kwargs: Some(&kw),
+                ..Default::default()
+            };
+            fn prep_params<'a>(
+                p: &'a PreparedTools,
+                kw: &'a HashMap<String, serde_json::Value>,
+            ) -> ChatTemplateParams<'a> {
+                ChatTemplateParams {
+                    tools: Some(p.tools()),
+                    prepared_tools: Some(p),
+                    template_kwargs: Some(kw),
+                    ..Default::default()
+                }
+            }
+
+            let bor_raw = state
+                .apply_messages(
+                    Cow::Borrowed(&messages),
+                    raw_params(),
+                    WideOwnedMessage::Lazy,
+                )
+                .unwrap()
+                .0;
+            let bor_reused = state
+                .apply_messages(
+                    Cow::Borrowed(&messages),
+                    prep_params(&reused, &kw),
+                    WideOwnedMessage::Lazy,
+                )
+                .unwrap()
+                .0;
+            let bor_fresh = state
+                .apply_messages(
+                    Cow::Borrowed(&messages),
+                    prep_params(&fresh, &kw),
+                    WideOwnedMessage::Lazy,
+                )
+                .unwrap()
+                .0;
+            assert_eq!(bor_raw, plain, "over={over_cap} width={width} bor_raw");
+            assert_eq!(
+                bor_reused, plain,
+                "over={over_cap} width={width} bor_reused"
+            );
+            assert_eq!(bor_fresh, plain, "over={over_cap} width={width} bor_fresh");
+
+            for wide in [WideOwnedMessage::Lazy, WideOwnedMessage::Hashed] {
+                let own_raw = state
+                    .apply_messages(Cow::Owned(messages.clone()), raw_params(), wide)
+                    .unwrap()
+                    .0;
+                let own_reused = state
+                    .apply_messages(
+                        Cow::Owned(messages.clone()),
+                        prep_params(&reused, &kw),
+                        wide,
+                    )
+                    .unwrap()
+                    .0;
+                let own_fresh = state
+                    .apply_messages(Cow::Owned(messages.clone()), prep_params(&fresh, &kw), wide)
+                    .unwrap()
+                    .0;
+                assert_eq!(own_raw, plain, "over={over_cap} width={width} own_raw");
+                assert_eq!(
+                    own_reused, plain,
+                    "over={over_cap} width={width} own_reused"
+                );
+                assert_eq!(own_fresh, plain, "over={over_cap} width={width} own_fresh");
+            }
+        }
+
+        if over_cap {
+            assert_eq!(reused.kept_tojson_texts(), vec![KEPT_TOJSON_TEXTS_PER_TOOL]);
+        } else {
+            assert_eq!(reused.kept_tojson_texts(), vec![1]);
+        }
+    }
+}

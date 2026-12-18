@@ -2422,22 +2422,20 @@ fn prepared_tools_match_raw_across_entry_modes_and_map_methods() {
                     )
                     .unwrap();
                 assert_eq!(prep_borrowed, raw_borrowed);
-                for wide in [WideOwnedMessage::Lazy, WideOwnedMessage::Hashed] {
-                    let prep_owned = state
-                        .apply_messages(
-                            Cow::Owned(messages.clone()),
-                            ChatTemplateParams {
-                                add_generation_prompt: add_gen,
-                                tools: with_tools.then_some(prepared.tools()),
-                                prepared_tools: with_tools.then_some(&prepared),
-                                template_kwargs: with_kw.then_some(&kwargs),
-                                ..Default::default()
-                            },
-                            wide,
-                        )
-                        .unwrap();
-                    assert_eq!(prep_owned, raw_borrowed);
-                }
+                let prep_owned = state
+                    .apply_messages(
+                        Cow::Owned(messages.clone()),
+                        ChatTemplateParams {
+                            add_generation_prompt: add_gen,
+                            tools: with_tools.then_some(prepared.tools()),
+                            prepared_tools: with_tools.then_some(&prepared),
+                            template_kwargs: with_kw.then_some(&kwargs),
+                            ..Default::default()
+                        },
+                        WideOwnedMessage::Lazy,
+                    )
+                    .unwrap();
+                assert_eq!(prep_owned, raw_borrowed);
             }
         }
     }
@@ -3612,7 +3610,7 @@ fn the_order_answered_is_the_order_rendered() {
                             tools: Some(&tools),
                             ..ChatTemplateParams::default()
                         },
-                        WideOwnedMessage::Hashed,
+                        WideOwnedMessage::Lazy,
                     )
                     .unwrap();
                     assert_eq!(
