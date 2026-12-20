@@ -1323,11 +1323,9 @@ impl TiktokenTokenizer {
                 generation_prompt: generation_prompt_unless_continued && !continued_final_message,
             });
         };
-        // K3's ids are not a function of the flat text: render the reference's
-        // segments and hand the caller the piecewise encode to run where it
-        // would have encoded the text. The renderer reads none of
-        // `params.special_tokens`, so the injection `apply_chat_template`
-        // performs is a no-op here.
+        // K3's ids are not a function of the flat text, so render segments and hand the caller
+        // a piecewise encode job. The renderer reads none of `params.special_tokens`, so
+        // `apply_chat_template`'s injection is a no-op here.
         let RenderedXtml { segments, pending } =
             render_kimi_k3_xtml_prompt(model, &messages, &params, assistant_prefix)?;
         let text = join_segments(&segments);

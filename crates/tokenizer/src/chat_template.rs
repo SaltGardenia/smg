@@ -4512,14 +4512,11 @@ fn render_messages<'a>(
 /// `Value::from_serialize` for hashed key lookup.
 const OWNED_MAP_LINEAR_MAX: usize = 16;
 
-/// How owned messages wider than [`OWNED_MAP_LINEAR_MAX`] reach the template.
-/// [`OwnedMessage`] converts only fields the template reads but scans keys
-/// linearly (quadratic under keyed iteration); `Value::from_serialize`
-/// converts every field up front for hashed lookup. Pass `Lazy` for entries
-/// that prioritize unread-field skipping (`HuggingFaceTokenizer`), or `Hashed`
-/// for entries that match the borrowed path's hashed lookup (`TiktokenTokenizer`).
-/// Message rewrites in `render_with_continuation` (and `TemplateInputs` on
-/// `Renderer::Jinja`, not `Renderer::KimiK25Tools`) switch the request to `Lazy`.
+/// How owned messages wider than [`OWNED_MAP_LINEAR_MAX`] reach the template: [`OwnedMessage`]
+/// skips unread fields but scans keys linearly, while `Value::from_serialize` hashes every field.
+/// Pass `Lazy` for `HuggingFaceTokenizer` and `Hashed` for `TiktokenTokenizer`; message rewrites
+/// in `render_with_continuation` (and `TemplateInputs` on `Renderer::Jinja`, not
+/// `Renderer::KimiK25Tools`) switch the request to `Lazy`.
 #[derive(Clone, Copy)]
 pub(crate) enum WideOwnedMessage {
     /// Wrap the message lazily in [`OwnedMessage`].
