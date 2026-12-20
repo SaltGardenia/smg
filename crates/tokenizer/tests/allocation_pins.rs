@@ -1432,7 +1432,7 @@ fn wide_owned_message_uses_lazy_on_huggingface_and_hashed_on_tiktoken() {
 }
 
 /// Tiktoken wide messages rewritten from `root` or `developer` to `system` stay lazy,
-/// while unrewritten 17-field messages on the same template take the hashed fallback.
+/// matching HuggingFace's 3-to-17-field delta and adding only one field's clone cost over 16.
 #[test]
 fn tiktoken_role_rewritten_wide_message_stays_lazy() {
     let tpl = "{% for m in messages %}\
@@ -1486,20 +1486,48 @@ fn tiktoken_role_rewritten_wide_message_stays_lazy() {
     });
 
     for role in ["root", "developer"] {
-        let hf_msg = make_msg(role, 17);
-        let (hf_out, hf_allocs) = allocations_during(|| {
+        let hf_msg_3 = make_msg(role, 3);
+        let (_, hf_3) = allocations_during(|| {
             hf_tok
                 .apply_chat_template_with_encoding_owned(
-                    hf_msg,
+                    hf_msg_3,
+                    ChatTemplateParams::default(),
+                    None,
+                )
+                .expect("hf role 3")
+        });
+        let tik_msg_3 = make_msg(role, 3);
+        let (_, tik_3) = allocations_during(|| {
+            tok.apply_chat_template_with_encoding_owned(
+                tik_msg_3,
+                ChatTemplateParams::default(),
+                None,
+            )
+            .expect("tik role 3")
+        });
+        let tik_msg_16 = make_msg(role, 16);
+        let (_, tik_16) = allocations_during(|| {
+            tok.apply_chat_template_with_encoding_owned(
+                tik_msg_16,
+                ChatTemplateParams::default(),
+                None,
+            )
+            .expect("tik role 16")
+        });
+        let hf_msg_17 = make_msg(role, 17);
+        let (hf_out, hf_17) = allocations_during(|| {
+            hf_tok
+                .apply_chat_template_with_encoding_owned(
+                    hf_msg_17,
                     ChatTemplateParams::default(),
                     None,
                 )
                 .expect("hf role 17")
         });
-        let tik_msg = make_msg(role, 17);
-        let (tik_out, tik_allocs) = allocations_during(|| {
+        let tik_msg_17 = make_msg(role, 17);
+        let (tik_out, tik_17) = allocations_during(|| {
             tok.apply_chat_template_with_encoding_owned(
-                tik_msg,
+                tik_msg_17,
                 ChatTemplateParams::default(),
                 None,
             )
@@ -1507,10 +1535,16 @@ fn tiktoken_role_rewritten_wide_message_stays_lazy() {
         });
         assert_eq!(tik_out.text, hf_out.text);
         assert_eq!(tik_out.text, "S:hi;");
+        assert_eq!(
+            tik_17 + hf_3,
+            hf_17 + tik_3,
+            "{role}-rewritten 17-field Tiktoken gap must match 3-field gap \
+             (tik {tik_3}->{tik_17}, hf {hf_3}->{hf_17})"
+        );
         assert!(
-            tik_allocs <= hf_allocs + 4,
-            "{role}-rewritten 17-field Tiktoken message must stay lazy like HuggingFace \
-             ({tik_allocs} vs {hf_allocs})"
+            tik_17 <= tik_16 + 4,
+            "{role}-rewritten 17-field message must not eagerly hash over 16 fields \
+             ({tik_17} vs {tik_16})"
         );
     }
     let user_msg_16 = make_msg("user", 16);
