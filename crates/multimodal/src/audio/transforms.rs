@@ -1386,12 +1386,8 @@ mod tests {
         }
     }
 
-    /// Pins epoch-split `convolve_rows` across hostile wrap rates, large kernels,
-    /// non-coprime inputs, short/empty clips, and >32-bit length products.
     #[test]
     fn convolve_rows_epoch_split_handles_hostile_rates_and_lengths() {
-        // Non-coprime, N:1, 1:M, and common rate pairs across empty, 1-sample, sub-kernel,
-        // tile-boundary (63/64/65/128/129 blocks), and multi-row lengths.
         let pairs = [
             (48_000_usize, 16_000_usize),
             (44_100, 16_000),
@@ -1425,12 +1421,14 @@ mod tests {
         // resampled length still fits a 32-bit `usize`.
         let over_u32 = (1_usize << 25) + 7;
         assert!((over_u32 as u64) * 48_000 > u64::from(u32::MAX));
-        assert_eq!(
-            super::resampled_len(over_u32, 16_000, 48_000).unwrap(),
-            over_u32 * 3
-        );
+        let resampled = super::resampled_len(over_u32, 16_000, 48_000).unwrap();
+        assert_eq!(resampled, over_u32 * 3);
         assert!(matches!(
-            super::ensure_resampled_within_cap(over_u32, 16_000, 48_000),
+            super::super::decode::ensure_audio_byte_limit(
+                "resampled",
+                resampled.saturating_mul(size_of::<f32>()),
+                256 * 1024 * 1024,
+            ),
             Err(TransformError::DecodedTooLarge { .. })
         ));
 
@@ -1455,11 +1453,10 @@ mod tests {
                 (3, 2, 19, &[1, 2, 7, 191, 194, 420][..]),
                 (5, 3, 23, &[1, 4, 320, 326, 650][..]),
                 (6, 1, 37, &[1, 5, 384, 775][..]),
-                // Largest practical kernel length (`MAX_RESAMPLE_KERNEL_LEN = 4,096`).
                 (3, 1, 2046, &[1, 10, 200][..]),
                 (1, 2, 2047, &[1, 8, 70][..]),
             ] {
-                let kernel_len = (2 * width + orig_freq).min(4_096);
+                let kernel_len = (2 * width + orig_freq).min(super::MAX_RESAMPLE_KERNEL_LEN);
                 let kernel = build_polyphase_kernel(
                     (orig_freq, new_freq),
                     width,
@@ -1619,7 +1616,6 @@ mod tests {
         assert!(get(1, 8_000, 40).byte_size() > MAX_CACHED_KERNEL_BYTES);
     }
 
-    /// `assert_strand_bounds` returns `max_shift` when all conditions hold at tight equality.
     #[cfg(target_arch = "x86_64")]
     #[test]
     fn assert_strand_bounds_returns_max_shift_at_tight_boundary() {
@@ -1631,7 +1627,6 @@ mod tests {
         );
     }
 
-    /// Violating `strand < orig_freq` alone trips `assert_strand_bounds`.
     #[cfg(target_arch = "x86_64")]
     #[test]
     #[should_panic(expected = "convolve strand bounds")]
@@ -1641,7 +1636,6 @@ mod tests {
         let _ = super::assert_strand_bounds((&strands, 8, 3), 1, (3, 0), 4);
     }
 
-    /// Violating `max_shift + width <= strand_len` alone trips `assert_strand_bounds`.
     #[cfg(target_arch = "x86_64")]
     #[test]
     #[should_panic(expected = "convolve strand bounds")]
@@ -1651,7 +1645,6 @@ mod tests {
         let _ = super::assert_strand_bounds((&strands, 8, 3), 10, (2, 2), 4);
     }
 
-    /// Violating `strands.len() == orig_freq * strand_len` alone trips `assert_strand_bounds`.
     #[cfg(target_arch = "x86_64")]
     #[test]
     #[should_panic(expected = "convolve strand bounds")]
