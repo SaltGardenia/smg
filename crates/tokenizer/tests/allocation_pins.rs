@@ -1505,6 +1505,15 @@ fn tiktoken_role_rewritten_wide_message_stays_lazy() {
             )
             .expect("tik role 3")
         });
+        let tik_msg_15 = make_msg(role, 15);
+        let (_, tik_15) = allocations_during(|| {
+            tok.apply_chat_template_with_encoding_owned(
+                tik_msg_15,
+                ChatTemplateParams::default(),
+                None,
+            )
+            .expect("tik role 15")
+        });
         let tik_msg_16 = make_msg(role, 16);
         let (_, tik_16) = allocations_during(|| {
             tok.apply_chat_template_with_encoding_owned(
@@ -1541,10 +1550,11 @@ fn tiktoken_role_rewritten_wide_message_stays_lazy() {
             "{role}-rewritten 17-field Tiktoken gap must match 3-field gap \
              (tik {tik_3}->{tik_17}, hf {hf_3}->{hf_17})"
         );
-        assert!(
-            tik_17 <= tik_16 + 4,
-            "{role}-rewritten 17-field message must not eagerly hash over 16 fields \
-             ({tik_17} vs {tik_16})"
+        assert_eq!(
+            tik_17 + tik_15,
+            2 * tik_16,
+            "{role}-rewritten 17-field message must keep linear per-field clone cost \
+             (15:{tik_15}, 16:{tik_16}, 17:{tik_17})"
         );
     }
     let user_msg_16 = make_msg("user", 16);
