@@ -761,7 +761,11 @@ fn prepared_tools_and_wide_owned_messages_match_across_thresholds() {
             let mut kw = HashMap::new();
             kw.insert("last_key".to_string(), serde_json::json!(last_key));
 
-            let fresh = PreparedTools::new(raw_tools.clone());
+            let expected_kept = vec![if over_cap {
+                KEPT_TOJSON_TEXTS_PER_TOOL
+            } else {
+                1
+            }];
             let raw_params = || ChatTemplateParams {
                 tools: Some(&raw_tools),
                 template_kwargs: Some(&kw),
@@ -787,6 +791,7 @@ fn prepared_tools_and_wide_owned_messages_match_across_thresholds() {
                 )
                 .unwrap()
                 .0;
+            // First borrowed render fills `reused`; every later `reused` call hits its cache.
             let bor_reused = state
                 .apply_messages(
                     Cow::Borrowed(&messages),
@@ -795,14 +800,18 @@ fn prepared_tools_and_wide_owned_messages_match_across_thresholds() {
                 )
                 .unwrap()
                 .0;
+            assert_eq!(reused.kept_tojson_texts(), expected_kept);
+            let fresh_bor = PreparedTools::new(raw_tools.clone());
+            assert_eq!(fresh_bor.kept_tojson_texts(), vec![0]);
             let bor_fresh = state
                 .apply_messages(
                     Cow::Borrowed(&messages),
-                    prep_params(&fresh, &kw),
+                    prep_params(&fresh_bor, &kw),
                     WideOwnedMessage::Lazy,
                 )
                 .unwrap()
                 .0;
+            assert_eq!(fresh_bor.kept_tojson_texts(), expected_kept);
             assert_eq!(bor_raw, plain, "over={over_cap} width={width} bor_raw");
             assert_eq!(
                 bor_reused, plain,
@@ -823,10 +832,17 @@ fn prepared_tools_and_wide_owned_messages_match_across_thresholds() {
                     )
                     .unwrap()
                     .0;
+                let fresh_own = PreparedTools::new(raw_tools.clone());
+                assert_eq!(fresh_own.kept_tojson_texts(), vec![0]);
                 let own_fresh = state
-                    .apply_messages(Cow::Owned(messages.clone()), prep_params(&fresh, &kw), wide)
+                    .apply_messages(
+                        Cow::Owned(messages.clone()),
+                        prep_params(&fresh_own, &kw),
+                        wide,
+                    )
                     .unwrap()
                     .0;
+                assert_eq!(fresh_own.kept_tojson_texts(), expected_kept);
                 assert_eq!(own_raw, plain, "over={over_cap} width={width} own_raw");
                 assert_eq!(
                     own_reused, plain,

@@ -1431,6 +1431,103 @@ fn wide_owned_message_uses_lazy_on_huggingface_and_hashed_on_tiktoken() {
     );
 }
 
+/// Tiktoken wide messages rewritten from `root` or `developer` to `system` stay lazy,
+/// while unrewritten 17-field messages on the same template take the hashed fallback.
+#[test]
+fn tiktoken_role_rewritten_wide_message_stays_lazy() {
+    let tpl = "{% for m in messages %}\
+               {% if m.role == 'system' %}S:{{ m.content }};{% else %}U:{{ m.content }};{% endif %}\
+               {% endfor %}";
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::write(dir.path().join("tiktoken.model"), "YQ== 0\nYg== 1\n").expect("write vocab");
+    std::fs::write(
+        dir.path().join("tokenizer_config.json"),
+        serde_json::json!({ "chat_template": tpl }).to_string(),
+    )
+    .expect("write config");
+    let tok = TiktokenTokenizer::from_dir(dir.path()).expect("load tiktoken");
+    let (_hf_dir, hf_tok) = tokenizer_of_template(tpl);
+
+    let make_msg = |role: &str, n: usize| -> Vec<serde_json::Value> {
+        let mut map = serde_json::Map::with_capacity(n);
+        map.insert("role".to_string(), serde_json::json!(role));
+        map.insert("content".to_string(), serde_json::json!("hi"));
+        for i in 2..n {
+            map.insert(format!("u{i}"), serde_json::json!([i, "unread"]));
+        }
+        vec![serde_json::Value::Object(map)]
+    };
+
+    for role in ["root", "developer", "user"] {
+        let _ = tok
+            .apply_chat_template_with_encoding_owned(
+                make_msg(role, 3),
+                ChatTemplateParams::default(),
+                None,
+            )
+            .expect("warm tik");
+        let _ = hf_tok
+            .apply_chat_template_with_encoding_owned(
+                make_msg(role, 3),
+                ChatTemplateParams::default(),
+                None,
+            )
+            .expect("warm hf");
+    }
+
+    let user_msg_17 = make_msg("user", 17);
+    let (_, user_17) = allocations_during(|| {
+        tok.apply_chat_template_with_encoding_owned(
+            user_msg_17,
+            ChatTemplateParams::default(),
+            None,
+        )
+        .expect("user 17")
+    });
+
+    for role in ["root", "developer"] {
+        let hf_msg = make_msg(role, 17);
+        let (hf_out, hf_allocs) = allocations_during(|| {
+            hf_tok
+                .apply_chat_template_with_encoding_owned(
+                    hf_msg,
+                    ChatTemplateParams::default(),
+                    None,
+                )
+                .expect("hf role 17")
+        });
+        let tik_msg = make_msg(role, 17);
+        let (tik_out, tik_allocs) = allocations_during(|| {
+            tok.apply_chat_template_with_encoding_owned(
+                tik_msg,
+                ChatTemplateParams::default(),
+                None,
+            )
+            .expect("tik role 17")
+        });
+        assert_eq!(tik_out.text, hf_out.text);
+        assert_eq!(tik_out.text, "S:hi;");
+        assert!(
+            tik_allocs <= hf_allocs + 4,
+            "{role}-rewritten 17-field Tiktoken message must stay lazy like HuggingFace \
+             ({tik_allocs} vs {hf_allocs})"
+        );
+    }
+    let user_msg_16 = make_msg("user", 16);
+    let (_, user_16) = allocations_during(|| {
+        tok.apply_chat_template_with_encoding_owned(
+            user_msg_16,
+            ChatTemplateParams::default(),
+            None,
+        )
+        .expect("user 16")
+    });
+    assert!(
+        user_17 >= user_16 + 15,
+        "clean 17-field user message must hash ({user_17} vs {user_16})"
+    );
+}
+
 /// Mark-stripped 17-field Tiktoken messages stay lazy while clean ones hash on the same marked
 /// template. Today: 69 calls on both mark-stripped owned and borrowed renders.
 #[test]

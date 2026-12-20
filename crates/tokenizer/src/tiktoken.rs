@@ -5022,6 +5022,7 @@ mod tests {
         assert_eq!(reused.kept_tojson_texts(), vec![1]);
         for with_tools in [false, true] {
             let fresh = PreparedTools::new(raw_tools.clone());
+            assert_eq!(fresh.kept_tojson_texts(), vec![0]);
             let raw_params = ChatTemplateParams {
                 tools: with_tools.then_some(raw_tools.as_slice()),
                 ..ChatTemplateParams::default()
@@ -5048,6 +5049,9 @@ mod tests {
             assert_eq!(owned_reused.text, borrowed.text);
             assert_eq!(owned_fresh.text, borrowed.text);
             assert!(owned_reused.text.ends_with(&format!("LAST=63|{plain_msg}")));
+            if with_tools {
+                assert_eq!(fresh.kept_tojson_texts(), vec![1]);
+            }
         }
         assert_eq!(reused.kept_tojson_texts(), vec![1]);
     }
